@@ -1,88 +1,118 @@
-name: Build Fuchsia
+name: Build Fuchsia OS
 
 on:
   workflow_dispatch:
     inputs:
-      runner:
-        description: "Runner label. Use a GitHub larger runner (150GB+ disk) - standard ubuntu-latest is too small"
-        required: true
-        default: "ubuntu-latest"
       product_board:
-        description: "Product.board passed to 'fx set' (e.g. core.x64, workbench_eng.x64)"
+        description: "Fuchsia product.board target (e.g., core.x64, workbench_eng.x64, terminal.qemu-arm64)"
         required: true
         default: "core.x64"
-      release:
-        description: "Build with --release"
+        type: string
+      release_build:
+        description: "Enable --release flag for fx set"
+        required: false
+        default: true
         type: boolean
-        default: false
+      extra_fx_args:
+        description: "Additional flags to pass to fx set (e.g., --with //bundles/tools)"
+        required: false
+        default: ""
+        type: string
+      run_preflight:
+        description: "Run ffx platform preflight check before downloading source"
+        required: false
+        default: true
+        type: boolean
 
 env:
-  FUCHSIA_ROOT: ${{ github.workspace }}/fuchsia
+  FUCHSIA_DIR: ${{ github.workspace }}/fuchsia
 
 jobs:
-  build:
-    runs-on: ${{ inputs.runner }}
-    # GitHub-hosted jobs are capped at 6 hours (360 min).
-    timeout-minutes: 360
+  build-fuchsia:
+    name: Compile Fuchsia (${{ inputs.product_board }})
+    # NOTE: Downloading Fuchsia source requires ~2 GB and a full build requires ~80-90 GB of disk space
+    # and up to ~90 minutes. Standard GitHub-hosted ubuntu-latest runners (~14 GB free) will run out of
+    # disk space unless you use a larger GitHub-hosted runner (e.g., ubuntu-latest-16-cores) or a
+    # self-hosted x86-64 Linux runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
 
     steps:
-      - name: Free up disk space (GitHub-hosted runners only)
-        if: runner.environment == 'github-hosted'
+      - name: Check available disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          sudo docker image prune --all --force || true
-          df -h /
+          df -h "${{ github.workspace }}"
+          echo "Minimum recommended free space for a full Fuchsia build: ~90 GB"
 
-      - name: Check disk space
-        run: |
-          avail_gb=$(df --output=avail -BG "$GITHUB_WORKSPACE" | tail -1 | tr -dc '0-9')
-          echo "Free space: ${avail_gb} GB"
-          if [ "$avail_gb" -lt 110 ]; then
-            echo "::error::Only ${avail_gb} GB free; Fuchsia needs ~90+ GB to build. Use a larger runner with a bigger disk."
-            exit 1
-          fi
-
-      - name: Install prerequisites
+      - name: Install prerequisite packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y curl git unzip
-          git --version   # Fuchsia needs Git 2.28 or newer
+          sudo apt-get install -y curl file git unzip
+          git --version
 
-      - name: Download Fuchsia source (bootstrap)
+      - name: Run Fuchsia platform preflight check
+        if: ${{ inputs.run_preflight }}
+        run: |
+          curl -sO https://storage.googleapis.com/fuchsia-ffx/ffx-linux-x64
+          chmod +x ffx-linux-x64
+          ./ffx-linux-x64 platform preflight || true
+          rm -f ffx-linux-x64
+
+      - name: Download or update Fuchsia source code
         working-directory: ${{ github.workspace }}
         run: |
-          curl -s "https://fuchsia.googlesource.com/fuchsia/+/HEAD/scripts/bootstrap?format=TEXT" \
-            | base64 --decode | bash
+          if [ ! -d "${FUCHSIA_DIR}/.jiri_root" ]; then
+            curl -s "https://fuchsia.googlesource.com/fuchsia/+/HEAD/scripts/bootstrap?format=TEXT" \
+              | base64 --decode > bootstrap.sh
+            bash bootstrap.sh
+          else
+            export PATH="${FUCHSIA_DIR}/.jiri_root/bin:${PATH}"
+            cd "${FUCHSIA_DIR}"
+            jiri update
+          fi
 
-      - name: Add jiri and fx to PATH
-        run: echo "$FUCHSIA_ROOT/.jiri_root/bin" >> "$GITHUB_PATH"
-
-      - name: Verify tools
-        working-directory: ${{ env.FUCHSIA_ROOT }}
+      - name: Configure Fuchsia environment
         run: |
-          jiri help > /dev/null
-          fx help > /dev/null
+          echo "${FUCHSIA_DIR}/.jiri_root/bin" >> "$GITHUB_PATH"
 
       - name: Configure build (fx set)
-        working-directory: ${{ env.FUCHSIA_ROOT }}
+        working-directory: ${{ env.FUCHSIA_DIR }}
         run: |
-          ARGS="${{ inputs.product_board }}"
-          if [ "${{ inputs.release }}" = "true" ]; then
-            ARGS="$ARGS --release"
+          source "${FUCHSIA_DIR}/scripts/fx-env.sh"
+          SET_ARGS=("${{ inputs.product_board }}")
+          if [ "${{ inputs.release_build }}" = "true" ]; then
+            SET_ARGS+=("--release")
           fi
-          fx set $ARGS
+          if [ -n "${{ inputs.extra_fx_args }}" ]; then
+            # shellcheck disable=SC2206
+            EXTRA_ARGS=(${{ inputs.extra_fx_args }})
+            SET_ARGS+=("${EXTRA_ARGS[@]}")
+          fi
+          fx set "${SET_ARGS[@]}"
 
-      - name: Build (fx build)
-        working-directory: ${{ env.FUCHSIA_ROOT }}
-        run: fx build
+      - name: Build Fuchsia (fx build)
+        working-directory: ${{ env.FUCHSIA_DIR }}
+        run: |
+          source "${FUCHSIA_DIR}/scripts/fx-env.sh"
+          fx build
 
-      - name: Upload build metadata
+      - name: Collect build artifacts
+        if: always()
+        working-directory: ${{ env.FUCHSIA_DIR }}
+        run: |
+          mkdir -p "${{ github.workspace }}/fuchsia-artifacts"
+          if [ -f "out/default/args.gn" ]; then
+            cp "out/default/args.gn" "${{ github.workspace }}/fuchsia-artifacts/"
+          fi
+          if [ -f "out/default/product_bundles.json" ]; then
+            cp "out/default/product_bundles.json" "${{ github.workspace }}/fuchsia-artifacts/"
+          fi
+          find out/default -maxdepth 3 -name "*.zbi" -exec cp {} "${{ github.workspace }}/fuchsia-artifacts/" \; 2>/dev/null || true
+
+      - name: Upload Fuchsia build artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fuchsia-build-output
-          path: |
-            ${{ env.FUCHSIA_ROOT }}/out/default/args.gn
-            ${{ env.FUCHSIA_ROOT }}/out/default/images.json
+          name: fuchsia-${{ inputs.product_board }}-artifacts
+          path: ${{ github.workspace }}/fuchsia-artifacts
           if-no-files-found: warn
+          retention-days: 7
