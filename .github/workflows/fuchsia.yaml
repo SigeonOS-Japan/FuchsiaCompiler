@@ -30,18 +30,19 @@ env:
 jobs:
   build-fuchsia:
     name: Compile Fuchsia (${{ inputs.product_board }})
-    # NOTE: Downloading Fuchsia source requires ~2 GB and a full build requires ~80-90 GB of disk space
-    # and up to ~90 minutes. Standard GitHub-hosted ubuntu-latest runners (~14 GB free) will run out of
-    # disk space unless you use a larger GitHub-hosted runner (e.g., ubuntu-latest-16-cores) or a
-    # self-hosted x86-64 Linux runner.
+    # Standard GitHub-hosted ubuntu-latest runners have 4 vCPUs and limited disk space,
+    # and all GitHub-hosted runners cap jobs at 360 minutes (6 hours).
+    # For reliable core.x64 builds, use a larger GitHub-hosted runner or a self-hosted x86-64 Linux runner.
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
 
     steps:
-      - name: Check available disk space
+      - name: Free up runner disk space (if needed)
         run: |
           df -h "${{ github.workspace }}"
-          echo "Minimum recommended free space for a full Fuchsia build: ~90 GB"
+          # Remove large preinstalled toolchains not needed for Fuchsia builds
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          df -h "${{ github.workspace }}"
 
       - name: Install prerequisite packages
         run: |
@@ -52,6 +53,7 @@ jobs:
       - name: Run Fuchsia platform preflight check
         if: ${{ inputs.run_preflight }}
         run: |
+          mkdir -p "$HOME/.ssh"
           curl -sO https://storage.googleapis.com/fuchsia-ffx/ffx-linux-x64
           chmod +x ffx-linux-x64
           ./ffx-linux-x64 platform preflight || true
@@ -110,7 +112,7 @@ jobs:
 
       - name: Upload Fuchsia build artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: fuchsia-${{ inputs.product_board }}-artifacts
           path: ${{ github.workspace }}/fuchsia-artifacts
