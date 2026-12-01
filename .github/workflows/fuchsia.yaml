@@ -18,6 +18,11 @@ on:
         required: false
         default: ""
         type: string
+      fx_build_args:
+        description: "Additional flags to pass to fx build (e.g., -- -j 2 --verbose)"
+        required: false
+        default: "-- -j 2 --verbose"
+        type: string
       run_preflight:
         description: "Run ffx platform preflight check before downloading source"
         required: false
@@ -95,7 +100,12 @@ jobs:
         working-directory: ${{ env.FUCHSIA_DIR }}
         run: |
           source "${FUCHSIA_DIR}/scripts/fx-env.sh"
-          fx build
+          BUILD_ARGS=()
+          if [ -n "${{ inputs.fx_build_args }}" ]; then
+            # shellcheck disable=SC2206
+            BUILD_ARGS=(${{ inputs.fx_build_args }})
+          fi
+          fx build "${BUILD_ARGS[@]}"
 
       - name: Collect build artifacts
         if: always()
