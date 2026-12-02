@@ -36,6 +36,7 @@ on:
 
 env:
   FUCHSIA_DIR: ${{ github.workspace }}/fuchsia
+  TMPDIR: ${{ github.workspace }}/tmp
 
 jobs:
   build-fuchsia:
@@ -52,7 +53,7 @@ jobs:
         if: ${{ inputs.maximize_disk_space }}
         uses: easimon/maximize-build-space@master
         with:
-          root-reserve-mb: 2048
+          root-reserve-mb: 4096
           swap-size-mb: 1024
           remove-dotnet: "true"
           remove-android: "true"
@@ -60,9 +61,10 @@ jobs:
           remove-codeql: "true"
           remove-docker-images: "true"
 
-      - name: Check available disk space
+      - name: Prepare workspace temp directory and check disk space
         run: |
-          df -h "${{ github.workspace }}"
+          mkdir -p "${TMPDIR}"
+          df -h "${{ github.workspace }}" /tmp
 
       - name: Install prerequisite packages
         run: |
