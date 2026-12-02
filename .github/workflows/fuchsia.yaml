@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       product_board:
-        description: "Fuchsia product.board target (e.g., core.x64, workbench_eng.x64, terminal.qemu-arm64)"
+        description: "Fuchsia product.board target (e.g., core.x64, bringup.x64, workbench_eng.x64)"
         required: true
         default: "core.x64"
         type: string
@@ -28,6 +28,11 @@ on:
         required: false
         default: true
         type: boolean
+      maximize_disk_space:
+        description: "Reclaim runner disk space (for GitHub-hosted ubuntu-latest; disable on self-hosted)"
+        required: false
+        default: true
+        type: boolean
 
 env:
   FUCHSIA_DIR: ${{ github.workspace }}/fuchsia
@@ -35,18 +40,28 @@ env:
 jobs:
   build-fuchsia:
     name: Compile Fuchsia (${{ inputs.product_board }})
-    # Standard GitHub-hosted ubuntu-latest runners have 4 vCPUs and limited disk space,
-    # and all GitHub-hosted runners cap jobs at 360 minutes (6 hours).
-    # For reliable core.x64 builds, use a larger GitHub-hosted runner or a self-hosted x86-64 Linux runner.
+    # Standard GitHub-hosted ubuntu-latest runners only have ~75-84 GB total OS disk,
+    # while Fuchsia core.x64 requires ~80-90 GB of free space just for the build.
+    # For reliable core.x64 builds, use a larger GitHub-hosted runner (150+ GB SSD)
+    # or a self-hosted x86-64 Linux runner.
     runs-on: ubuntu-latest
     timeout-minutes: 360
 
     steps:
-      - name: Free up runner disk space (if needed)
+      - name: Maximize runner disk space
+        if: ${{ inputs.maximize_disk_space }}
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 2048
+          swap-size-mb: 1024
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+
+      - name: Check available disk space
         run: |
-          df -h "${{ github.workspace }}"
-          # Remove large preinstalled toolchains not needed for Fuchsia builds
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
           df -h "${{ github.workspace }}"
 
       - name: Install prerequisite packages
